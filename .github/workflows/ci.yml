@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main, '15.0', 'fix/**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sl_branch:
+        description: SCP:SL dedicated server Steam branch (empty = repository variable SL_BRANCH, else public-beta)
+        default: ''
+  workflow_call:
+    inputs:
+      sl_branch:
+        type: string
+        default: ''
+    secrets:
+      SL_BRANCH_PASSWORD:
+        required: false
+
+# SCP:SL branch, first match wins:
+#   1. sl_branch input (manual run / called from release.yml)
+#   2. repository variable SL_BRANCH   (Settings -> Secrets and variables -> Actions -> Variables)
+#   3. public-beta
+# Optional secret SL_BRANCH_PASSWORD for branches that have a password.
+env:
+  SL_BRANCH: ${{ inputs.sl_branch || vars.SL_BRANCH || 'public-beta' }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download SCP:SL dedicated server references
+        uses: ./.github/actions/sl-references
+        with:
+          branch: ${{ env.SL_BRANCH }}
+          branch-password: ${{ secrets.SL_BRANCH_PASSWORD }}
+
+      - name: Build Scp1162 (Release / LabAPI 2.0)
+        run: >
+          dotnet build Scp1162/Scp1162.csproj -c Release --nologo
+          -p:ContinuousIntegrationBuild=true
+          -p:SL_REFERENCES="$SL_REFERENCES"
+          -p:sl_references="$SL_REFERENCES"
+
+      - name: Stage Scp1162.dll + checksum
+        run: |
+          DIST="$RUNNER_TEMP/dist"
+          DLL="Scp1162/bin/Release/net48/Scp1162.dll"
+          if [ ! -s "$DLL" ]; then
+            DLL="$(find Scp1162/bin/Release -name 'Scp1162.dll' | head -n 1 || true)"
+          fi
+          test -s "$DLL" || { echo "::error::Scp1162.dll not found after build"; find Scp1162/bin -maxdepth 4 || true; exit 1; }
+          rm -rf "$DIST"
+          mkdir -p "$DIST"
+          cp "$DLL" "$DIST/Scp1162.dll"
+          (cd "$DIST" && sha256sum Scp1162.dll > SHA256SUMS.txt)
+          ls -lh "$DIST"
+          cat "$DIST/SHA256SUMS.txt"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Scp1162-${{ env.SL_BRANCH }}
+          path: ${{ runner.temp }}/dist/*
+          retention-days: 90
+          if-no-files-found: error
+
+  publish-latest:
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/fix/labapi-2.0-disable-and-linux-build' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Scp1162-${{ env.SL_BRANCH }}
+          path: dist
+
+      - name: Publish rolling latest-labapi2 pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SL_BRANCH: ${{ env.SL_BRANCH }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Automated rolling build from \`${GITHUB_REF_NAME}\` (\`${SHORT_SHA}\`) against SCP:SL \`${SL_BRANCH}\` (LabAPI 2.0)."
+          FILES=(dist/Scp1162.dll dist/SHA256SUMS.txt)
+
+          if gh release view latest-labapi2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest-labapi2" \
+              -f sha="${GITHUB_SHA}" -F force=true
+            gh release upload latest-labapi2 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit latest-labapi2 --repo "$GITHUB_REPOSITORY" \
+              --title "Latest LabAPI 2.0 Build (${SL_BRANCH})" \
+              --notes "$NOTES" \
+              --prerelease
+          else
+            gh release create latest-labapi2 "${FILES[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Latest LabAPI 2.0 Build (${SL_BRANCH})" \
+              --notes "$NOTES" \
+              --prerelease
+          fi

@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+      - '[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check version matches tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare tag with Version in Scp1162.cs
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          TAG_VER="${TAG#v}"
+          CODE=$(grep -oP 'Version\s+Version\s*\{\s*get;\s*\}\s*=\s*new\(\K[0-9,\s]+' Scp1162/Scp1162.cs | tr -d ' ' | tr ',' '.')
+          echo "tag:  $TAG (normalized: $TAG_VER)"
+          echo "code: $CODE"
+          if [ -z "$CODE" ] || [ "$TAG_VER" != "$CODE" ]; then
+            echo "::error file=Scp1162/Scp1162.cs::Version in Scp1162.cs ($CODE) does not match tag ($TAG)"
+            exit 1
+          fi
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  release:
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Scp1162-*
+          merge-multiple: true
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" \
+            dist/Scp1162.dll \
+            dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --generate-notes

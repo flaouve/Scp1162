@@ -1,0 +1,10 @@
+LabApi
+Northwood.SCPSL
+DigitalDust
+CommandSystem.Core
+UnityEngine
+UnityEngine.CoreModule
+UnityEngine.SharedInternalsModule
+UnityEngine.PhysicsModule
+Mirror
+NorthwoodLib
