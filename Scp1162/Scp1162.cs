@@ -30,7 +30,7 @@ public class Scp1162 : Plugin<Config>
 
     public override void Disable()
     {
-        CustomHandlersManager.RegisterEventsHandler(EventHandler);
-        Singleton = this;
+        CustomHandlersManager.UnregisterEventsHandler(EventHandler);
+        Singleton = null;
     }
 }
